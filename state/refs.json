@@ -1295,7 +1295,7 @@
   },
   "commerce-data-export": {
     "refs/heads/MDEE-974": "2e092ff2fd5fdf86ed95e1acb9682006f3f371a0",
-    "refs/heads/main": "127e98fba882c16580a705ea4b8f01f89c3fdec1"
+    "refs/heads/main": "00f9c703b08522ba99269abc75e0e1734176fd07"
   },
   "magento-semver": {
     "refs/heads/MC-33066": "cf94055a7031773c135bcb4eb711451cdacee711",
