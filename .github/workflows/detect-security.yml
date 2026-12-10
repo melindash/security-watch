@@ -262,6 +262,35 @@ jobs:
                 ? [`No supported line is built on \`${archiveStem}\`, so this archive has nothing to port. Keep the issue for the record until the bulletin arrives.`]
                 : ['(supported lines unavailable; see the "Resolve port targets" step log)'];
 
+              // APSB26-237 fixed only Adobe add-on Composer packages. With no version and
+              // no hotfix it fell into the hotfix runbook, which told porters to translate
+              // a core patch that does not exist. There is nothing to translate: either a
+              // line ships one of these packages and bumps it, or it is not affected.
+              const packages = finding.kind === 'bulletin' && !downloads.length ? finding.packages || [] : [];
+              const packageRunbook = packages.length
+                ? [
+                    '**This bulletin fixes Composer packages, not core.** Adobe ships no patch',
+                    'archive or hotfix for it, so there is nothing to translate or port.',
+                    '',
+                    '| Package | Affected | Fixed |',
+                    '|---|---|---|',
+                    ...packages.map(pkg => `| \`${pkg.name}\` | ${pkg.affected || '?'} | ${pkg.fixed} |`),
+                    '',
+                    '**1. Check whether each supported line ships any of these packages.** In a',
+                    '`mageos-magento2` checkout of each line\'s branch:',
+                    '```',
+                    `grep -nE '"(${packages.map(pkg => pkg.name).join('|')})"' composer.json composer.lock`,
+                    '```',
+                    '',
+                    '**2. Act on the result for each line:**',
+                    '- No match: tick the line as "not affected, nothing to port".',
+                    '- A match: bump the package to its fixed version on that line and release.',
+                    '',
+                    '**3. Decide on an advisory.** Stores that installed these Adobe add-on packages',
+                    'themselves need to update them; a "Mage-OS not affected" note can tell them so.',
+                  ]
+                : null;
+
               const body = [
                 `Detected via: **${finding.sources.join(', ')}**`,
                 finding.severity ? `Severity: **${finding.severity}**` : null,
@@ -284,6 +313,7 @@ jobs:
                 '---',
                 '### Runbook',
                 '',
+                ...(packageRunbook || [
                 'Adobe ships one patch per upstream line, written against an installed `vendor/`',
                 'tree. Mage-OS is a source tree, so each one needs translating before it applies.',
                 'Do not remap paths by hand.',
@@ -308,6 +338,7 @@ jobs:
                 '',
                 '> `bin/apply-security-patch.js` lands with mage-os/generate-mirror-repo-js#356.',
                 '> Until that merges, run it from the `feat/patch-translation` branch.',
+                ]),
               ].filter(part => part !== null).join('\n');
 
               const created = await github.rest.issues.create({
