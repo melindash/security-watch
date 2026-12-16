@@ -1,5 +1,5 @@
 /**
- * Detects new Magento security releases from four independent sources and
+ * Detects new Magento security releases from five independent sources and
  * reports anything not already recorded in state/seen.json.
  *
  * Since July 2026 Adobe publishes isolated security releases under date-based
@@ -38,6 +38,7 @@ const BULLETIN_PAGE = id => `https://helpx.adobe.com/security/products/magento/$
 const GHSA = 'https://api.github.com/advisories?ecosystem=composer&affects=magento/community-edition&per_page=100';
 const PACKAGIST = 'https://packagist.org/api/security-advisories/?packages[]=magento/community-edition&packages[]=magento/product-community-edition';
 
+const UPSTREAM_GIT = 'https://github.com/magento/magento2.git';
 const ARCHIVE = (stem, month) => `https://repo.magento.com/patch/${stem}-${month}.zip`;
 const LINES_PATH = path.resolve(root, args.lines || 'state/patch-lines.json');
 
@@ -200,6 +201,40 @@ const fetchArchives = async (seen) => {
   }
 
   return found;
+};
+
+/** The fifth source. Adobe is expected to return to full patch releases (2.4.9-p1)
+ *  through 2027, and those are tagged on public GitHub, often before the bulletin.
+ *  ls-remote rather than the tags API: one request, no rate limit, no pagination.
+ *
+ *  Tags are recorded under `tag:` keys. Until any exist, every historical -pN tag is
+ *  seeded silently, or the first run would open an issue for each release since 2.4.0. */
+const fetchReleaseTags = (seen) => {
+  let listing;
+  try {
+    listing = require('child_process').execFileSync(
+      'git', ['ls-remote', '--tags', '--refs', UPSTREAM_GIT],
+      {encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe']},
+    );
+  } catch (exception) {
+    degrade('upstream tags', `git ls-remote failed: ${exception.message.split('\n')[0]}`);
+    return {found: [], seed: []};
+  }
+  const tags = [...listing.matchAll(/refs\/tags\/(2\.4\.\d+-p\d+)$/gm)].map(match => match[1]);
+  if (tags.length === 0) {
+    degrade('upstream tags', `${UPSTREAM_GIT} listed no 2.4.x-pN tags`);
+    return {found: [], seed: []};
+  }
+  const keys = tags.map(tag => `tag:${tag}`);
+  if (!Object.keys(seen).some(key => key.startsWith('tag:'))) return {found: [], seed: keys};
+  return {
+    found: tags.filter(tag => !seen[`tag:${tag}`]).map(tag => ({
+      key: `tag:${tag}`,
+      tag,
+      url: `https://github.com/magento/magento2/releases/tag/${tag}`,
+    })),
+    seed: [],
+  };
 };
 
 const stripTags = html => html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
@@ -388,6 +423,11 @@ const main = async () => {
   const archives = await fetchArchives(previous);
   console.error(`  ${archives.length} archive(s) published this month`);
 
+  console.error('listing upstream release tags...');
+  const releaseTags = fetchReleaseTags(previous);
+  if (releaseTags.seed.length) console.error(`  seeding ${releaseTags.seed.length} existing tag(s), no alerts raised`);
+  console.error(`  ${releaseTags.found.length} new release tag(s)`);
+
   // Records are keyed by bulletin id where one exists, because a single APSB
   // covers many CVEs and the project responds per bulletin, not per CVE.
   const records = new Map();
@@ -426,6 +466,20 @@ const main = async () => {
     });
   }
 
+  for (const release of releaseTags.found) {
+    records.set(release.key, {
+      key: release.key,
+      kind: 'release',
+      sources: ['github tags'],
+      cves: [],
+      versions: [release.tag],
+      fixedVersions: [release.tag],
+      severity: null,
+      url: release.url,
+      published: null,
+    });
+  }
+
   const addCveSource = (entry, source) => {
     const bulletinId = cveToBulletin.get(entry.cve);
     if (bulletinId) {
@@ -460,6 +514,9 @@ const main = async () => {
   const state = {...previous};
   for (const id of bulletinIds) {
     if (!state[id]) state[id] = {firstSeen: now, kind: 'bulletin'};
+  }
+  for (const key of releaseTags.seed) {
+    if (!state[key]) state[key] = {firstSeen: now, kind: 'release', seeded: true};
   }
   for (const finding of findings) {
     if (!state[finding.key]) {

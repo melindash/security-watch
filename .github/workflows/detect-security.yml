@@ -141,6 +141,8 @@ jobs:
             for (const finding of report.findings) {
               const title = finding.kind === 'archive'
                 ? `[${finding.key.replace(/^patch:/, '')}] patch archive published ahead of any bulletin`
+                : finding.kind === 'release'
+                ? `[${finding.key.replace(/^tag:/, '')}] upstream patch release tagged`
                 : `[${finding.key.toUpperCase()}] upstream security release`;
 
               const existing = await github.rest.issues.listForRepo({
@@ -291,6 +293,41 @@ jobs:
                   ]
                 : null;
 
+              // Adobe is expected to ship full patch releases (2.4.9-p1) through 2027. The
+              // archive URL derivation cannot read that form, so without this case a bulletin
+              // naming one fell into the hotfix runbook, the same failure as APSB26-237. A full
+              // release also carries non-security changes and is merged, not translated.
+              const baseOf = version => String(version || '').replace(/-p\d+$/, '');
+              const releases = !downloads.length && !packages.length
+                ? (finding.fixedVersions || []).filter(version => /^2\.4\.\d+-p\d+$/.test(version))
+                : [];
+              const releaseRunbook = releases.length
+                ? [
+                    `**${finding.kind === 'release' ? 'Upstream tagged' : 'This bulletin is fixed by'} a full patch release, not an isolated patch.**`,
+                    'There is no archive to translate: each line built on the same upstream base',
+                    'merges the release tag. Do not run `bin/apply-security-patch.js` for it.',
+                    '',
+                    ...(finding.kind === 'release'
+                      ? ['A bulletin for this release may arrive as its own issue. Link the two and track the work here.', '']
+                      : ['**1. Confirm the tag exists** at https://github.com/magento/magento2/tags. It can lag the bulletin.', '']),
+                    ...(finding.hotfixUrl ? [`**Also required:** a hotfix linked from the bulletin: ${finding.hotfixUrl}`, ''] : []),
+                    `**${finding.kind === 'release' ? 1 : 2}. Merge per line**, through the line's usual upstream merge:`,
+                    '',
+                    ...releases.flatMap(tag => {
+                      const matched = lines.filter(line => baseOf(line.upstream) === baseOf(tag));
+                      if (!lines.length) return [`- \`${tag}\`: supported lines unavailable; see the "Resolve port targets" step log`];
+                      if (!matched.length) return [`- \`${tag}\`: no supported line is built on ${baseOf(tag)}; nothing to merge`];
+                      return matched.map(line => line.upstream === tag
+                        ? `- ${lineLabel(line)}: already on \`${tag}\``
+                        : `- ${lineLabel(line)}: merge \`${tag}\` into ${line.branch ? `\`${line.branch}\`` : 'the line branch (unresolved)'}`);
+                    }),
+                    '',
+                    `**${finding.kind === 'release' ? 2 : 3}. Before releasing,** resolve conflicts against Mage-OS changes, update the`,
+                    'line\'s `upstream` version in the version data, and read the release notes for',
+                    'required post-upgrade steps.',
+                  ]
+                : null;
+
               const body = [
                 `Detected via: **${finding.sources.join(', ')}**`,
                 finding.severity ? `Severity: **${finding.severity}**` : null,
@@ -313,7 +350,7 @@ jobs:
                 '---',
                 '### Runbook',
                 '',
-                ...(packageRunbook || [
+                ...(packageRunbook || releaseRunbook || [
                 'Adobe ships one patch per upstream line, written against an installed `vendor/`',
                 'tree. Mage-OS is a source tree, so each one needs translating before it applies.',
                 'Do not remap paths by hand.',
