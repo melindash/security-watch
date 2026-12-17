@@ -182,8 +182,21 @@ const fetchArchives = async (seen) => {
     if (await headOk(ARCHIVE(stem, prior))) priorHits++;
   }
 
+  // Zero hits alone cannot tell a stale list from a month Adobe skipped: November 2026
+  // shipped no archive at all and failed the run for it. A stale list means Adobe moved
+  // a line to its next p-release, so only a hit on a successor stem proves staleness.
   if (stems.length && priorHits === 0) {
-    degrade('patch archives', `no ${prior} archive matched any stem in ${LINES_PATH}; the list is probably stale`);
+    const successors = [];
+    for (const stem of stems) {
+      const level = /-p(\d+)$/.exec(stem);
+      const next = level ? stem.replace(/-p\d+$/, `-p${Number(level[1]) + 1}`) : `${stem}-p1`;
+      if (await headOk(ARCHIVE(next, prior))) successors.push(`${next} (replaces ${stem})`);
+    }
+    if (successors.length) {
+      degrade('patch archives', `no ${prior} archive matched ${LINES_PATH}, but ${successors.join(', ')} exists; update the stem list`);
+    } else {
+      console.error(`  no ${prior} archive for any stem or its successor; Adobe published none that month`);
+    }
   }
 
   return found;
@@ -238,7 +251,7 @@ const parseBulletin = async (id, url = BULLETIN_PAGE(id)) => {
   const html = await fetchText(url);
   if (!html) {
     degrade('bulletin page', `${url} unreachable; ${id} reported without CVEs`);
-    return {id, url, cves: [], versions: [], fixedVersions: [], hotfixUrl: null, severity: null};
+    return {id, url, cves: [], versions: [], fixedVersions: [], packages: [], hotfixUrl: null, severity: null};
   }
 
   const text = stripTags(html);
@@ -277,6 +290,17 @@ const parseBulletin = async (id, url = BULLETIN_PAGE(id)) => {
     .map(match => [match[1], match[2].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()])
     .find(([, label]) => /hotfix/i.test(label)) || [])[0] || null;
 
+  // APSB26-237 fixed five Adobe add-on Composer packages and nothing in core, so it had
+  // no version and no hotfix, and the hotfix runbook it fell into told people to port
+  // a core patch that does not exist. Package rows are `vendor/name version`; product
+  // rows ("Magento Open Source 2.4.9") have no slash, so they never match.
+  const PACKAGE = /\b([a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*)\s+(\d+(?:\.\d+)+(?:-p\d+)?)\b/gi;
+  const affectedStart = text.search(/\bAffected Versions\b/);
+  const affectedText = affectedStart >= 0 && solutionStart > affectedStart ? text.slice(affectedStart, solutionStart) : '';
+  const affectedBy = new Map([...affectedText.matchAll(PACKAGE)].map(m => [m[1].toLowerCase(), m[2]]));
+  const packages = [...new Map([...solution.matchAll(PACKAGE)].map(m => [m[1].toLowerCase(), m[2]]))]
+    .map(([name, fixed]) => ({name, affected: affectedBy.has(name) ? `≤ ${affectedBy.get(name)}` : null, fixed}));
+
   const severity = ['Critical', 'Important', 'Moderate']
     .find(level => new RegExp(`\\b${level}\\b`).test(text)) || null;
 
@@ -289,7 +313,7 @@ const parseBulletin = async (id, url = BULLETIN_PAGE(id)) => {
     || (text.match(/Last updated on ([A-Z][a-z]{2} \d{1,2},? \d{4})/) || [])[1]
     || null;
 
-  return {id, url, cves, versions, fixedVersions, hotfixUrl, severity, published};
+  return {id, url, cves, versions, fixedVersions, packages, hotfixUrl, severity, published};
 };
 
 /** The endpoint caps at 100 per page and now returns a full page, so the tail was
@@ -377,6 +401,7 @@ const main = async () => {
       cves: bulletin.cves,
       versions: bulletin.versions,
       fixedVersions: bulletin.fixedVersions,
+      packages: bulletin.packages,
       hotfixUrl: bulletin.hotfixUrl,
       severity: bulletin.severity,
       url: bulletin.url,
